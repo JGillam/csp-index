@@ -6,11 +6,11 @@ The CSP Index scores the header string from **0 to 10, where higher is better**.
 
 ## The proposal
 
-Everything (the categories and weights, the resolution rules, the per-category rubrics, the modifier headers, the formula, and six worked examples with the arithmetic shown) is in [`PROPOSAL.md`](./PROPOSAL.md). It is written to be implementable, so if something in it is ambiguous, that is a bug.
+Everything (the categories and weights, the resolution rules, the per-category rubrics, the modifier headers, the formula, and eight worked examples with the arithmetic shown) is in [`PROPOSAL.md`](./PROPOSAL.md). It is written to be implementable, so if something in it is ambiguous, that is a bug.
 
 ## Status
 
-RFC, version 0.3.0. There is now a reference implementation: the calculator at [mechanicaldrake.com/lab/csp-index](https://mechanicaldrake.com/lab/csp-index) scores a policy using the rules in `PROPOSAL.md`, and it runs entirely in your browser, so the policy you paste never leaves your machine. The model is still open for argument, which is why it lives here as an RFC. Version 0.2 was a substantial correction of 0.1, mostly in places where 0.1 contradicted the CSP Level 3 spec. Version 0.3 is smaller: it adds a Data Egress category, after an incident showed me what 0.2 could not see, and it turns one rule the right way round. Every 0.2 score is a different number under 0.3. There are two sections at the end of the proposal listing exactly what changed in each version, what I tested and threw away, and which changes are judgment calls.
+RFC, version 0.3.0, with a 0.3.1 patch in draft (it makes `'strict-dynamic'` without a nonce, and `style-src` nonces, score the way browsers enforce them; `repro/` has the evidence). There is now a reference implementation: the calculator at [mechanicaldrake.com/lab/csp-index](https://mechanicaldrake.com/lab/csp-index) scores a policy using the rules in `PROPOSAL.md`, and it runs entirely in your browser, so the policy you paste never leaves your machine. The model is still open for argument, which is why it lives here as an RFC. Version 0.2 was a substantial correction of 0.1, mostly in places where 0.1 contradicted the CSP Level 3 spec. Version 0.3 is smaller: it adds a Data Egress category, after an incident showed me what 0.2 could not see, and it turns one rule the right way round. Every 0.2 score is a different number under 0.3. There are two sections at the end of the proposal listing exactly what changed in each version, what I tested and threw away, and which changes are judgment calls.
 
 ## Feedback
 
