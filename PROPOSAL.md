@@ -1,7 +1,7 @@
 # CSP Index: Putting a Number on "Yes, We Have a CSP"
 
 > **Status:** Proposal / RFC
-> **Version:** 0.3.0
+> **Version:** 0.3.1 (draft)
 > **Author:** Jason Gillam
 
 ---
@@ -165,7 +165,7 @@ The maximum is still an approximation. Two policies that each allow a different 
 | Data Egress, connect half | `connect-src` -> `default-src` |
 | Data Egress, image half | `img-src` -> `default-src` |
 
-Script Execution is scored as the **worse (lower) of the two resolved values**, element and attribute, and Style Injection likewise. The attribute context usually resolves to the same list as the element context, so most of the time this changes nothing; it exists for the policy that sets `script-src-elem 'nonce-...' 'strict-dynamic'` and leaves `script-src-attr` inheriting `'unsafe-inline'` from `default-src`, where inline event handlers still fire and the policy should not get full credit.
+Script Execution is scored as the **worse (lower) of the two resolved values**, element and attribute, and Style Injection likewise. The attribute context usually resolves to the same list as the element context, so most of the time this changes nothing; it exists for the policy that sets `script-src-elem 'nonce-...' 'strict-dynamic'` and leaves `script-src-attr` inheriting `'unsafe-inline'` from `default-src`, where inline event handlers still fire and the policy should not get full credit. A context that resolves to nothing is absent and takes part in the comparison at 0.00. `script-src-attr 'none'` written alone leaves the element context absent, every `<script>` runs, and it scores 0.00, not 1.00.
 
 The three no-fallback directives deserve their own sentence, because this is the single most common CSP misunderstanding I run into on tests: a strict `default-src` does not give you clickjacking protection, form hijacking protection, or `<base>` protection. Those three have to be written out explicitly or they are simply unset.
 
@@ -175,13 +175,25 @@ A floor and not an assignment, because an assignment would overwrite a category 
 
 Frame Content is deliberately not elevated by this rule. Sandbox flags propagate into nested browsing contexts, so an injected iframe inherits the restriction -- but it still *renders*. The lookalike login overlay that Section 6.7 is about is still drawn on the page, and whether the user's keystrokes reach anyone depends on `allow-forms`. That is a partial mitigation of a partly-visual attack, and picking a single precondition value for it would claim more precision than I have. Still an open question, now for 0.4.
 
-**Rule 7. The `'strict-dynamic'` keyword is a precondition, applied before scoring.** If the effective script directive contains `'strict-dynamic'` **and** a valid nonce or hash, then all host-source, scheme-source, `'self'` and `'unsafe-inline'` tokens are discarded from the list before any rubric row is considered (CSP3 §6.7.1.1 and §8.2). Browsers ignore them, so the scorer must too. This is for the script lists and nothing else: a `style-src`, `object-src` or `frame-src` that inherits the same tokens from `default-src` keeps its hosts and schemes in the browser, so it keeps them here. (Until 0.3 the JavaScript implementation applied the rule to every list. On the policy I tested, writing the recipe below into `default-src` instead of `script-src` was worth a full point.) This is not a hypothetical: the backward-compatible strict policy that the CSP3 spec and Google's own strict CSP guidance both recommend looks like `'nonce-...' 'strict-dynamic' 'unsafe-inline' https: http:`, and 0.1 scored it **0.95** because the `https:` token matched the wildcard row on the way down the first-match tree. The recommended policy scored almost as badly as no policy. That was the bug that convinced me 0.1 needed a structural fix rather than a tuning pass.
+**Rule 7. The `'strict-dynamic'` keyword is a precondition, applied before scoring.** If the effective script directive contains `'strict-dynamic'`, then all host-source, scheme-source, `'self'` and `'unsafe-inline'` tokens are discarded from the list before any rubric row is considered (CSP3 §6.7.1.1, §6.7.3.2 and §8.2). Browsers ignore them, so the scorer must too. That holds **whether or not the list has a nonce or hash**. Rule 10 makes one exception for `'unsafe-inline'`. Until 0.3.1 this rule only fired when a valid nonce or hash was present, and neither the spec nor any browser has that condition. The pre-request check returns at its `'strict-dynamic'` step before it ever looks at a host, the inline check refuses `'unsafe-inline'` as soon as it sees `'strict-dynamic'`, and Chromium, WebKit and Gecko all do the same (Section 13 has the evidence and a repro).
 
-**Rule 8. Nonce validity has a minimum, and there is a cheap check for static nonces.** A nonce counts as a nonce only if its base64 payload decodes to at least 16 bytes, per the CSP3 §7.1 SHOULD of at least 128 bits of entropy. Anything shorter is treated as no nonce at all and flagged `weak_nonce`. (0.1's worked example used `'nonce-abc123'`, which under 0.2 would be flagged. I am not proud of that.) Additionally, in `--url` mode the CLI fetches the page twice: if the nonce value is identical across both responses then it is effectively a password that ships with every page, so it is treated as no nonce and flagged `static_nonce`. Two fetches is not a rigorous randomness test and it will not catch a nonce that cycles through a small pool, but it catches the hardcoded case, which is the common one.
+What is left after the discard decides the row:
+
+- **A valid nonce or hash.** The 0.90 row, as before.
+- **No nonce or hash at all.** No injected markup can run script. Every script the parser inserts is blocked, and only a script that is already running can insert one that is not. The 0.95 row in Section 6.1, not 1.00, because `'strict-dynamic'` still lets script that is running load anything (Section 6.1 has the argument). The scorer sets a `strict_dynamic_no_nonce` flag, because a page that sends this almost always meant to send a nonce and is running no script at all.
+- **A nonce that fails rule 8.** The browser still honours that nonce, and no host in the list limits what it admits. This is the 0.65 row in Section 6.1, and it applies even when a valid nonce or hash sits beside the failing one.
+
+Two limits on where this rule fires. It does not fire for a list written in `script-src-attr` itself. The spec says `'strict-dynamic'` there turns off `'unsafe-inline'` for event handlers, and Chromium agrees. But WebKit only recognises the keyword in `script-src`, `script-src-elem` and `default-src`, so `script-src-attr 'strict-dynamic' 'unsafe-inline'` runs every injected event handler in Safari (Section 13 has the repro). A `script-src-attr` list that *inherits* `'strict-dynamic'` from `script-src` or `default-src` is covered as normal.
+
+The second limit is that this is for the script lists and nothing else: a `style-src`, `object-src` or `frame-src` that inherits the same tokens from `default-src` keeps its hosts and schemes in the browser, so it keeps them here. (Until 0.3 the JavaScript implementation applied the rule to every list. On the policy I tested, writing the recipe below into `default-src` instead of `script-src` was worth a full point.) This is not a hypothetical: the backward-compatible strict policy that the CSP3 spec and Google's own strict CSP guidance both recommend looks like `'nonce-...' 'strict-dynamic' 'unsafe-inline' https: http:`, and 0.1 scored it **0.95** because the `https:` token matched the wildcard row on the way down the first-match tree. The recommended policy scored almost as badly as no policy. That was the bug that convinced me 0.1 needed a structural fix rather than a tuning pass.
+
+**Rule 8. Nonce validity has a minimum, and there is a cheap check for static nonces.** A nonce counts as a nonce only if its base64 payload decodes to at least 16 bytes, per the CSP3 §7.1 SHOULD of at least 128 bits of entropy. Anything shorter is treated as no nonce at all and flagged `weak_nonce`. The one exception is a list with `'strict-dynamic'`. There the browser's honouring of that nonce is the only gate left, so rule 7 gives it a row of its own. A `'nonce-'` token whose payload fails the CSP3 grammar is different again: it is empty, or holds a character base64 cannot. Browsers do not treat it as a nonce at all (CSP3 §2.3.1), so it is dropped before rules 7 and 8, as a token that allows nothing. `'nonce-'` with nothing after it is what a page sends when the template that should fill in the nonce did not run. Scoring it as a weak nonce would put that page on the 0.05 row, for a policy that runs no script at all (Example G). (0.1's worked example used `'nonce-abc123'`, which under 0.2 would be flagged. I am not proud of that.) Additionally, in `--url` mode the CLI fetches the page twice: if the nonce value is identical across both responses then it is effectively a password that ships with every page, so it is treated as no nonce and flagged `static_nonce`. Two fetches is not a rigorous randomness test and it will not catch a nonce that cycles through a small pool, but it catches the hardcoded case, which is the common one.
 
 **Rule 9. Meta-delivered CSP is not parsed in 0.2.** Policies delivered by `<meta http-equiv>` require fetching and parsing the document body, which puts this outside header-level analysis. If a future version does parse them, it must discard `frame-ancestors`, `sandbox` and `report-uri` from meta policies, because browsers ignore those in meta delivery (CSP3 §3.3), and crediting them would inflate the score for protections that are not actually in effect.
 
 **Rule 10. An `'unsafe-inline'` token is neutralized by a valid nonce or hash in the same directive.** This is unchanged from 0.1 in substance, but it now depends on rule 8: the neutralization only happens if the nonce is actually valid. `'unsafe-inline'` alongside a 4-byte nonce is active `'unsafe-inline'`.
+
+That stays true under `'strict-dynamic'`: when a list's only nonces fail rule 8, rule 7 leaves its `'unsafe-inline'` in place, active, and the list lands on the 0.05 row. Browsers ignore `'unsafe-inline'` whenever any nonce is present, so this is a deliberate pessimism, not browser behaviour. It also means `'nonce-abc123' 'strict-dynamic'` (0.65) and the same list with `'unsafe-inline'` (0.05) score differently, though browsers treat them alike. It is frozen at what 0.3.0 gave these lists, so that a patch never raises the score of a nonce that may be static, until 0.4 redesigns rule 8 (Section 12).
 
 **Rule 11. A host source with a bare `*` for its host is a wildcard.** `https://*` allows every HTTPS origin, which makes it the scheme source `https:` with a few extra characters, and `*:443` is no better. 0.2 counted each of these as one external host, so `script-src https://*` scored 0.50 where `script-src *` scored 0.10. Score them on the wildcard row of whichever table applies. A wildcard *subdomain* such as `https://*.example.com` is still an ordinary host source.
 
@@ -223,9 +235,10 @@ The four tokens Step 2 handles as deductions -- `'unsafe-eval'`, `'unsafe-hashes
 |---|---|
 | `'none'`, or an empty source list | 1.00 |
 | Valid nonce or hash and nothing else: no `'self'`, no host or scheme sources, no `'strict-dynamic'` | 0.95 |
+| `'strict-dynamic'` with no nonce or hash at all (rule 7) | 0.95 |
 | `'strict-dynamic'` with a valid nonce or hash | 0.90 |
 | `'self'`, no external hosts, with or without a valid nonce or hash | 0.70 |
-| `'strict-dynamic'` with **no** valid nonce or hash | 0.65 |
+| `'strict-dynamic'` with a nonce that fails rule 8, with or without a valid nonce or hash beside it | 0.65 |
 | Valid nonce or hash **plus** 1-2 external host origins, no `'strict-dynamic'` | 0.60 |
 | Valid nonce or hash **plus** 3+ external host origins, no `'strict-dynamic'` | 0.50 |
 | External host allowlist, 1-2 origins, no nonce (with or without `'self'`) | 0.50 |
@@ -240,7 +253,11 @@ The nonce-only row moved from 0.85 to 0.95 in 0.3, and it now sits above `'stric
 
 The `'self'` row now covers `'self'` with a nonce as well. In 0.2, `script-src 'self' 'nonce-...'` fell into the nonce-only row and scored 0.85, above `'self'` alone at 0.70. The allowlist argument two paragraphs down applies to your own origin too: the nonce adds a safe path and closes nothing, and every script file on your origin can still be loaded by injected markup. So `'self'` scores 0.70 with or without one.
 
-`'strict-dynamic'` without a nonce or hash lands at 0.65, which is better than an allowlist. In 0.1 I described bare `'strict-dynamic'` as "meaningless," and that is not right: with no nonce and no hash there is nothing to propagate trust from, so every parser-inserted script is blocked, which is extremely restrictive. It also breaks most real sites, and it matched no row at all in 0.1's tree. 0.65 says "this is genuinely restrictive and you have almost certainly misconfigured it."
+`'strict-dynamic'` with no nonce or hash at all scores 0.95 as of 0.3.1. 0.3 put it at 0.65. Worse, the lowest-row rule was then free to read hosts and schemes the browser had already thrown away, so `'strict-dynamic' 'unsafe-inline' https:` scored 0.05 for a list that runs no script from injected markup at all (Example G). The 0.65 meant "this is genuinely restrictive and you have almost certainly misconfigured it." Both halves are true, but the second half is about the configuration, and this number is about protection, so the misconfiguration now goes in the `strict_dynamic_no_nonce` flag. The old value also broke the tightening goal: adding a nonce to bare `'strict-dynamic'` took it from 0.65 to 0.90, so the score went up as the list allowed more.
+
+Why 0.95 and not the 1.00 of `'none'`: against injected markup the two are the same, but `'strict-dynamic'` is not inert. Any script that does get running can load more script from anywhere, and this table already charges for powers that only matter once script is running, instead of dropping them (`blob:` and the eval keywords in Step 2). One such path is real here. Script in another document on the same origin that this policy does not cover can insert a script into this page, and `'strict-dynamic'` admits it where `'none'` would not. The table's own price for `'strict-dynamic'` is 0.05 (nonce-only 0.95 against nonce plus `'strict-dynamic'` 0.90), so 1.00 less that price is 0.95. It is also at or above 0.90, which the tightening goal requires, because removing the nonce from `'nonce-...' 'strict-dynamic'` allows strictly less.
+
+The 0.65 row now holds only the case where a nonce is present but fails rule 8. The browser honours a short nonce, so scripts carrying it run and can load anything, and no host in the list limits that. Rule 8 gives the nonce no credit, so it does not get the 0.90 row. But it is not nothing, so it does not get 0.95 either. 0.65 is the value 0.3 already gave `'nonce-abc123' 'strict-dynamic'`, kept so that a patch does not reopen rule 8. The row applies even when a valid nonce or hash sits beside the failing one. Under 0.3.0 that list scored 0.90, so adding a valid nonce to `'nonce-abc123' 'strict-dynamic'` raised it from 0.65, and the failing nonce is still on the page for an attacker to use. It is too generous for a *static* nonce, which an attacker can copy off any page, and that is on the list for 0.4 (Section 12). When `'unsafe-inline'` is also written in the list, rule 10 keeps it active and the 0.05 row wins, as in 0.3.0.
 
 The nonce-plus-hosts rows sit exactly 0.10 above their no-nonce equivalents, and that small gap is on purpose. Adding a nonce to an allowlist without adding `'strict-dynamic'` does not remove the allowlist; the CDN is still trusted and still the weak link. Weichselbaum et al. found that roughly three quarters of distinct policies with script allowlists were bypassable ("CSP Is Dead, Long Live CSP!", CCS 2016), and bolting a nonce onto one of those policies does not make the allowlisted host stop hosting the gadget. The nonce adds a safe path and closes nothing.
 
@@ -334,14 +351,16 @@ Evaluate the style chain from rule 5, worse of element and attribute contexts. T
 | Effective source list | `p` |
 |---|---|
 | `'none'`, or an empty source list | 1.00 |
-| Valid nonce or hash, no host or scheme sources, no active `'unsafe-inline'` | 0.95 |
-| `'self'` only (no nonce or hash, no external origins) | 0.90 |
+| Valid nonce or hash, no `'self'`, no host or scheme sources, no active `'unsafe-inline'` | 0.95 |
+| `'self'`, no external origins, with or without a valid nonce or hash, no active `'unsafe-inline'` | 0.90 |
 | External host allowlist, no active `'unsafe-inline'` | 0.65 |
 | Active `'unsafe-inline'` | 0.35 |
 | Wildcard `*` or a scheme source | 0.10 |
 | Directive absent | 0.00 |
 
 Deduction: `'unsafe-hashes'` subtracts 0.05, clamped at 0.00.
+
+As of 0.3.1, the `'self'` row covers `'self'` with a nonce or hash, for the same reason the script `'self'` row does (Section 6.1). Under 0.3, `style-src 'self' 'nonce-...'` fell into the nonce row at 0.95 and scored above `'self'` alone at 0.90, though it allows strictly more. Every stylesheet on your origin still loads. So does any `<style>` that carries the nonce, and so does any `<link rel=stylesheet>` that carries it, from any host, because the style pre-request check accepts a matching nonce before it looks at the source list (CSP3 §6.1.13.1). The nonce adds a safe path and closes nothing. On the score itself this is worth at most 0.04 points (0.05 x 0.10 x 0.80 x 10), and Example H shows it disappearing in the rounding. It is a fix to the category breakdown and to the tightening goal, not to anyone's rating.
 
 Worth noting, since it trips people up: `style-src 'self' 'unsafe-inline'` is extremely common, because a lot of frameworks inject inline styles and nobody wants to hash them. It scores 0.35, which at a weight of 0.10 costs you 0.65 points against the 1.00 the category could have contributed. That is the model saying this is a real weakness and it is not the one to fix first.
 
@@ -497,7 +516,7 @@ JSON output carries `csp_score`, always carries `rating` even when a caller only
 
 ## 9. Worked Examples
 
-All six are computed by hand below. A through D are the 0.2 examples, rescored. E and F are new. If you get a different number, that is a bug in this document and I would like to hear about it.
+All eight are computed by hand below. A through D are the 0.2 examples, rescored. E and F are new in 0.3, and G and H are new in 0.3.1. The 0.3.1 changes leave A through F exactly where 0.3.0 put them. If you get a different number, that is a bug in this document and I would like to hear about it.
 
 ### Example A: a full nonce-based policy
 
@@ -535,7 +554,7 @@ csp_score = 10.0 * (0.80 * 0.90 + 0.20 * 0.00)
 
 Then egress adds nothing, because there is no `connect-src`, no `img-src`, and no `default-src` for either one to inherit. Code running in this page can send data anywhere it likes. Whether that is worth 1.8 points is the biggest judgment call in 0.3 (Section 13). The scorer also sets the `strict_dynamic` flag on this policy.
 
-The nonce here is a real 128-bit value, which matters under rule 8: swap in `'nonce-abc123'` and the policy is scored as having no nonce at all, which knocks out the `'strict-dynamic'` precondition and puts you somewhere entirely different.
+The nonce here is a real 128-bit value, which matters under rule 8: swap in `'nonce-abc123'` and rule 8 gives the nonce no credit, so the script value drops from 0.90 to the 0.65 row in Section 6.1.
 
 ### Example B: Google's recommended backward-compatible strict CSP
 
@@ -700,6 +719,69 @@ csp_score = 10.0 * (0.80 * 0.00 + 0.20 * 0.92)
 
 "Poor" is about right, though. The attacker still has script in the page, and a determined one has other ways out, starting with sending the user somewhere with the data in the URL.
 
+### Example G: the backward-compatible recipe, with the nonce missing
+
+```
+Content-Security-Policy:
+  script-src 'strict-dynamic' 'unsafe-inline' https: http:;
+  object-src 'none';
+  base-uri 'none'
+```
+
+This is Example B without its nonce, which is what a page sends when the template step that fills in the nonce did not run. Rule 7 fires anyway and discards `'unsafe-inline'`, `https:` and `http:`. That leaves `'strict-dynamic'` with no nonce or hash, the 0.95 row.
+
+| Category | Effective value | Rubric row | p_i | w_i | w_i x p_i |
+|---|---|---|---|---|---|
+| Script Execution | `'strict-dynamic'` (the rest discarded) | `'strict-dynamic'` with no nonce or hash | 0.95 | 0.40 | 0.380 |
+| Object / Plugin | `'none'` | `'none'` | 1.00 | 0.05 | 0.050 |
+| Frame Embedding | absent | absent | 0.00 | 0.15 | 0.000 |
+| Form Actions | absent | absent | 0.00 | 0.15 | 0.000 |
+| Base URI | `'none'` | `'none'` | 1.00 | 0.10 | 0.100 |
+| Style Injection | absent | absent | 0.00 | 0.10 | 0.000 |
+| Frame Content | absent (no `default-src` to inherit) | absent | 0.00 | 0.05 | 0.000 |
+| **weighted** | | | | | **0.530** |
+
+```
+injection = min(0.530, 0.95) = 0.530
+p_egress  = 0.00
+csp_score = 10.0 * (0.80 * 0.530 + 0.20 * 0.00)
+          = 10.0 * 0.424
+          = 4.2
+```
+
+**4.2 / 10.0 (Weak).** Under 0.3.0 this policy scored 0.4. Rule 7 needed a nonce before it would fire, so the scorer read the `https:` and `'unsafe-inline'` that browsers had already discarded, took the 0.05 row, and the cap held the whole injection group to 0.05. Load it in a browser and nothing runs: not an inline script, not an event handler, not a file from your own origin, not one from an allowed host (Section 13 has the repro). It is above Example B's 4.1 because it allows strictly less than Example B, which is the tightening goal doing its job.
+
+This page is almost certainly broken, and the `strict_dynamic_no_nonce` flag is there to say so. The number says what the policy protects, which against injected markup is everything.
+
+Two near neighbours, because they are how this usually looks in the wild. If the template left an empty `'nonce-'` behind, the policy scores exactly this, 4.2: browsers do not treat that token as a nonce, and rule 8 drops it. If the nonce is there but too short (`'nonce-abc123'`), the browser runs whatever carries it. Rule 10 then keeps the `'unsafe-inline'` in this list active, and the policy stays at 0.4, its 0.3.0 score. That is deliberately pessimistic and frozen until 0.4 (rule 10). Without the `'unsafe-inline'`, it would be the 0.65 row and score 3.3.
+
+### Example H: Example B, plus a `style-src` with a nonce
+
+```
+Content-Security-Policy:
+  script-src 'nonce-AAPYI1KqZa5DErkp38/t6A==' 'strict-dynamic' 'unsafe-inline' https: http:;
+  object-src 'none';
+  base-uri 'none';
+  style-src 'self' 'nonce-AAPYI1KqZa5DErkp38/t6A=='
+```
+
+Everything but the last line is Example B, so the other six injection categories are Example B's and add up to 0.510. The style list is `'self'` and a nonce, which is the `'self'` row.
+
+| Category | Effective value | Rubric row | p_i | w_i | w_i x p_i |
+|---|---|---|---|---|---|
+| Style Injection | `'self'` plus a valid nonce | `'self'`, with or without a nonce or hash | 0.90 | 0.10 | 0.090 |
+| **weighted** (with Example B's other six) | | | | | **0.600** |
+
+```
+injection = min(0.600, 0.90) = 0.600
+p_egress  = 0.00
+csp_score = 10.0 * (0.80 * 0.600 + 0.20 * 0.00)
+          = 10.0 * 0.480
+          = 4.8
+```
+
+**4.8 / 10.0 (Weak).** Under 0.3.0 the style row was the nonce row at 0.95, and the score was 4.84. The same policy with plain `style-src 'self'` scored 4.80, so adding the nonce raised the score while letting more stylesheets in. Now the two policies are equal at 4.80, and both round to 4.8 in either version. That is what this fix is: the category breakdown stops claiming the nonce made style safer, and the displayed score almost never notices.
+
 ---
 
 ## 10. Leftover Edge Cases
@@ -727,7 +809,7 @@ csp-index --file headers.json
 csp-index --url https://example.com --json --min-score 7.5 --model-version 0.3.0
 ```
 
-JSON output carries `csp_score`, `rating`, `model_version`, the per-category breakdown with raw value, applied modifier and weight, the list of modifiers applied, and the flags from Sections 5 and 6 (`report_only_present`, `sandboxed`, `weak_nonce`, `static_nonce`, `strict_dynamic`, and so on). The `--min-score` gate requires `--model-version` for the reason given in Section 8.
+JSON output carries `csp_score`, `rating`, `model_version`, the per-category breakdown with raw value, applied modifier and weight, the list of modifiers applied, and the flags from Sections 5 and 6 (`report_only_present`, `sandboxed`, `weak_nonce`, `static_nonce`, `strict_dynamic`, `strict_dynamic_no_nonce`, and so on). The `--min-score` gate requires `--model-version` for the reason given in Section 8.
 
 The library is designed to be callable from [csp-lab](https://github.com/JGillam/csp-lab) pipelines, so that a bulk CSP dataset can get a score column and the classification work in `docs/csp-component-classifications.md` can be cross-referenced against it. That is the main reason determinism is a hard requirement: rescoring 750,000+ policies has to produce the same answers on Tuesday that it produced on Monday.
 
@@ -749,6 +831,13 @@ Four uses I have in mind, roughly in order of how much I want them to exist: a C
 
 Finer origin-count rows for Data Egress, once the csp-lab dataset can set the thresholds (Section 6.8). `media-src` and `font-src` in the egress blend, if someone makes the case. Some way to score what `'strict-dynamic'` delegates, which probably needs an input the header does not carry. `worker-src`, which is a small but growing isolation-bypass surface. A conditional weight for `base-uri` that rises when nonces are in use, per the open question in Section 4. Allowlist quality scoring against a maintained list of known-bypassable CDN origins. And a credit for Subresource Integrity used alongside an allowlist, since SRI is the one thing that actually hardens a CDN allowlist.
 
+Several more came out of 0.3.1. Each is a real problem, and each is either a ranking change or a rule 8 change, which is why they wait:
+
+- **The 0.10 nonce credit on the host-list rows of Section 6.1.** In the 0.3.1 sweep (Section 13) this is the one place left where adding a nonce or hash to an otherwise well-formed list raises the score. I would delete it. It moves every nonce-plus-hosts policy down by 0.8 points, which is a ranking change and not a bug fix.
+- **What rule 8 does with a nonce that fails it.** A static nonce is one an attacker can copy off any page, which makes it `'unsafe-inline'` for injected `<script>` elements. Scoring it as no nonce, or on the 0.65 row under `'strict-dynamic'`, is too generous. A list holding only a failing nonce (`script-src 'nonce-abc123'`, or the same in `style-src`) matches no row in Section 6.1 or 6.6, which Section 6 says is a bug in this document; the JavaScript implementation scores it as absent. And rule 10 treats `'unsafe-inline'` beside a failing nonce as active when browsers ignore it, which is the pessimism 0.3.1 froze in place. These three want one redesign, not three patches.
+- **`blob:` against `'strict-dynamic'`.** Both are powers handed to script that is already running, and `'strict-dynamic'` is the larger one (it loads from anywhere, `blob:` included). But `script-src blob:` scores 0.90 and `script-src 'strict-dynamic' blob:` scores 0.95, because rule 7 discards the `blob:` before its deduction is charged. The same shape was already in 0.3.0 with a nonce: 0.85 against 0.90.
+- **Deductions charged for tokens that do nothing.** `'unsafe-hashes'` with no hash to apply it to still costs 0.10, and `'wasm-unsafe-eval'` beside `'unsafe-eval'` (which already permits WebAssembly) costs a further 0.05.
+
 ### Calibration
 
 Every weight, every rubric row, and every modifier percentage in this document is expert judgment. Mine, mostly, informed by what I see on tests and by the csp-lab dataset, but judgment all the same, and none of it has been validated against outcomes. What would make it better: correlation against known-exploited CSP configurations from public advisories, a serious look at whether the rubric rows rank real-world bypass difficulty in the right order, and enough people disagreeing with specific numbers in public that the numbers get defended or changed. If you have incident data that would help calibrate any of this, I would very much like to talk.
@@ -758,6 +847,78 @@ Every weight, every rubric row, and every modifier percentage in this document i
 ---
 
 ## 13. What Changed Since 0.2
+
+### 0.3.1
+
+0.3.1 is a patch. It fixes places where the 0.3 rubrics disagreed with how browsers enforce a policy, or scored a looser list above a tighter one, and it makes no new calls about weights or rankings. Examples A through F score exactly what they scored under 0.3.0. It is still a new `model_version`, so a pinned CI gate does not move until you repin it.
+
+1. Rule 7 fires on `'strict-dynamic'` alone. Hosts, schemes, `'self'` and `'unsafe-inline'` are discarded from a script list whether or not it has a valid nonce or hash, except as rule 10 says (rule 7).
+2. `'strict-dynamic'` with no nonce or hash at all scores 0.95 and sets a new `strict_dynamic_no_nonce` flag. It was 0.65, or lower when the lowest-row rule picked up hosts and schemes the browser ignores (Section 6.1, Example G).
+3. The 0.65 row covers `'strict-dynamic'` with a nonce that fails rule 8, now even when a valid nonce or hash sits beside it (Section 6.1).
+4. When a list's only nonces fail rule 8, its `'unsafe-inline'` stays active under `'strict-dynamic'`, frozen at 0.3.0's pessimism until 0.4 (rule 10).
+5. A `'nonce-'` token that fails the CSP3 grammar, such as an empty `'nonce-'`, is dropped, because browsers do not treat it as a nonce. 0.3.0 treated it as a weak nonce (rule 8).
+6. Rule 7 does not fire for a list written in `script-src-attr` itself, because WebKit ignores `'strict-dynamic'` there (rule 7).
+7. The `strict_dynamic` flag is set whenever rule 7 fires and the list has a nonce or hash of any strength. That now includes a weak nonce, since the browser honours it and whatever it admits can load anything (Section 6.1).
+8. In the style rubric, `'self'` scores 0.90 with or without a nonce or hash. 0.3 scored `'self' 'nonce-...'` at 0.95, above `'self'` alone (Section 6.6, Example H).
+9. Rule 5 now says outright that a context which resolves to nothing scores 0.00 in the worse-of comparison. The JavaScript implementation skipped it, so `script-src-attr 'none'` written alone scored 1.00 while every `<script>` ran (rule 5).
+
+What moves, against 0.3.0:
+
+- **Up:** `'strict-dynamic'` with no nonce or hash (to 0.95 from 0.65 or lower), the same with an empty `'nonce-'` (from 0.05), and a failing nonce with `'strict-dynamic'` and hosts or schemes but no `'unsafe-inline'` (to 0.65 from 0.50, 0.40 or 0.10).
+- **Down:** a failing nonce with `'strict-dynamic'` and a valid nonce or hash (0.90 to 0.65); `style-src 'self'` with a nonce or hash (0.95 to 0.90 on style, at most 0.04 on the score); and, in the implementation only, a script or style policy that writes just one of the `-elem` / `-attr` pair.
+
+**The evidence for rule 7.** The spec is unambiguous. The script pre-request and post-request checks (CSP3 §6.7.1.1 and §6.7.1.2) accept a matching nonce, then matching integrity metadata. Next, if the list contains `'strict-dynamic'`, they return "Blocked" for a parser-inserted request and "Allowed" for any other, without ever reaching the source-list match. The inline check (§6.7.3.2) returns "Does Not Allow" for script as soon as it sees `'strict-dynamic'`, whether or not `'unsafe-inline'` is there. Neither step asks whether the list has a nonce or hash. §8.2 says the same in prose: host-source and scheme-source expressions, `'unsafe-inline'` and `'self'` "will be ignored when loading script."
+
+All three engines implement it that way, with no nonce condition (source read in December 2026):
+
+- **Chromium.** `CSPSourceListAllowAllInline` in `third_party/blink/renderer/core/frame/csp/source_list_directive.cc` refuses `'unsafe-inline'` for any script directive with `allow_dynamic` set. In `csp_directive_list.cc`, a script request that is not parser-inserted is allowed on `allow_dynamic` alone, and a request that matches the source list is still refused when `CheckDynamic` is true, with the console note "'strict-dynamic' is present, so host-based allowlisting is disabled."
+- **WebKit.** In `Source/WebCore/page/csp/ContentSecurityPolicySourceList.cpp`, parsing `'strict-dynamic'` in `script-src`, `script-src-elem` or `default-src` clears `'self'` and `'unsafe-inline'`, and host and scheme sources after it are not parsed at all.
+- **Gecko.** `nsCSPDirective::permits` in `dom/security/nsCSPUtils.cpp` follows the spec's numbered steps. On `'strict-dynamic'` it blocks parser-inserted requests and allows every other one before it reaches the source list, and its inline check refuses `'unsafe-inline'` the same way. The parser (`nsCSPParser.cpp`) has a console warning for exactly this case, `strictDynamicButNoHashOrNonce`.
+
+I also ran the cases. `repro/` in this repository serves one page per policy, with a probe for each way script or style can get in. It reads what happened from the server's request log, so it needs no browser driver. Chromium 158 and WebKitGTK 2.52.6 gave identical results on every probe. WebKitGTK is WebKit's Linux port, and its CSP code is the same WebCore code Safari runs. I could not run Firefox where I tested, so Gecko rests on the source above. `H` is an allowed cross-origin host, `U` a host that is never listed, `N` a valid 16-byte nonce.
+
+| Script policy | File from own origin | File from `H` | Inline, no nonce | Event handler | Inline with the page's nonce, then `createElement` from `U` |
+|---|---|---|---|---|---|
+| `script-src 'self' H` | runs | runs | blocked | blocked | blocked |
+| `script-src 'strict-dynamic' 'self' H` | blocked | blocked | blocked | blocked | blocked |
+| `script-src 'strict-dynamic' 'unsafe-inline' http: https:` | blocked | blocked | blocked | blocked | blocked |
+| `default-src 'strict-dynamic' 'self' H` | blocked | blocked | blocked | blocked | blocked |
+| `script-src 'nonce-N' 'strict-dynamic' 'self' H` | blocked | blocked | blocked | blocked | runs, and so does `U` |
+| `script-src 'nonce-abc123' 'strict-dynamic' 'unsafe-inline' 'self' H` | blocked | blocked | blocked | blocked | runs, and so does `U` |
+
+| Style policy | Sheet from own origin | Sheet from `U` | Sheet from `U` with nonce | `<style>`, no nonce | `<style>` with nonce | `style=` attribute |
+|---|---|---|---|---|---|---|
+| `style-src 'self'` | applied | blocked | blocked | blocked | blocked | blocked |
+| `style-src 'self' 'nonce-N'` | applied | blocked | applied | blocked | applied | blocked |
+| `style-src 'nonce-N'` | blocked | blocked | applied | blocked | applied | blocked |
+
+The second and third script rows are the bug: 0.3.0 scored them 0.50 and 0.05, and they run nothing. The last script row shows that a nonce rule 8 rejects is still a nonce to the browser. The second style row admits everything the first does and more, which is why it cannot score higher.
+
+Two more cases, which are where the engines part company or where a policy looks like something it is not:
+
+| Script policy | Event handler, Chromium | Event handler, WebKit | Anything else |
+|---|---|---|---|
+| `script-src 'none'; script-src-attr 'strict-dynamic' 'unsafe-inline'` | blocked | **runs** | blocked |
+| `script-src 'nonce-' 'strict-dynamic' 'unsafe-inline' http: https:` | blocked | blocked | blocked |
+
+The first is why rule 7 does not fire for a list written in `script-src-attr`: WebKit's parser only recognises `'strict-dynamic'` in `script-src`, `script-src-elem` and `default-src` (the same `ContentSecurityPolicySourceList.cpp`), so the `'unsafe-inline'` stays live there. Scoring the spec's reading would give that policy 0.95 for injected event handlers that fire in Safari. The second is the empty-nonce case from rule 8, and it runs nothing in either engine, exactly like Example G.
+
+**Why a patch and not 0.4.** Rule 7, the empty-nonce rule and the `script-src-attr` limit now say what the spec and the engines already do. The style change is the 0.3 script fix, applied to the other table it belonged in. All of it brings the rubrics back in line with design goals this document already states (browser-accurate semantics, and tightening never lowers the score), and none of it moves a worked example. The two values that are judgment, 0.95 and 0.65, are argued below. Where 0.3.1 could not be both browser-accurate and safe without redesigning rule 8, it keeps 0.3.0's numbers (rule 10) and leaves the redesign to 0.4, so no possibly static nonce scores higher than it did.
+
+**The sweep.** To look for the same pattern elsewhere, I took 24 source lists (`'none'`, `'self'`, host lists, wildcards, scheme sources, `'unsafe-inline'`, the eval keywords, `blob:`, `'strict-dynamic'` in several forms, and weak nonces with and without `'strict-dynamic'`), put each in all nine scored directives, and compared the value before and after adding a valid nonce, and again after adding a hash. Adding either one allows more, unless it switches `'unsafe-inline'` off, so the value should not otherwise rise. Under 0.3.0 it rose in 48 of the 432 pairs. Under 0.3.1 it rises in 24:
+
+- 12 are lists with `'unsafe-inline'` in `script-src` or `style-src`, and there the rise is correct: a valid nonce or hash switches `'unsafe-inline'` off (rule 10), so adding one tightens the list.
+- 6 are the host-list rows of Section 6.1, which give a nonce 0.10 of credit. That is judgment call 6 under 0.3 below, and Section 12 has it for 0.4.
+- 6 are a list holding only a nonce that fails rule 8 (in `style-src`, `'strict-dynamic'` beside it allows nothing), which matches no row at all (Section 12).
+
+Nothing outside script and style can show the pattern, because every other list drops nonces and hashes before a row is chosen (Section 6).
+
+**Judgment calls in 0.3.1.**
+
+1. **0.95 for `'strict-dynamic'` with no nonce or hash, and not 1.00.** Against injected markup it is the same protection as `'none'`, and the empty-list reading gives 1.00. I went with 0.95 because the keyword still hands running script the power to load anything, and this table charges for that kind of power everywhere else (Section 6.1). Example G would score 4.4 at 1.00. Anything at 0.90 or above satisfies the tightening goal.
+2. **0.65 for `'strict-dynamic'` with a nonce that fails rule 8, and 0.05 when `'unsafe-inline'` is written beside it.** Under 0.3.0 the same browser behaviour scored 0.65, 0.50, 0.40, 0.10 or 0.05, depending on which ignored tokens happened to be in the list. 0.3.1 keeps the two values 0.3.0 gave lists without hosts. The two lists that get them behave identically in a browser, and I would rather keep that wrinkle than raise a possibly static nonce in a patch. The alternative was 0.05 for every failing nonce under `'strict-dynamic'`. That is the right value for a static nonce and too harsh for a fresh short one, and choosing between them is the rule 8 redesign (Section 12).
+
+The rest of this section is about 0.3.0.
 
 0.3 is a much smaller revision than 0.2 was. It adds one category, turns one rule the right way round, and fixes a few rows that were scoring a looser list above a tighter one. Every score computed under 0.2 is a different number now, so check the `model_version` on anything you are comparing.
 
@@ -790,7 +951,7 @@ Before settling on the above I scored each candidate against 25 hand-built polic
 3. **70/30 between `connect-src` and `img-src`.** Round numbers, not measurements. The order is the only part I am confident of (Section 6.8).
 4. **The 0.00 wildcard row in the egress table**, where every other table says 0.10. Consistency would have said 0.10. I went with what the row is actually worth (Section 6.8).
 5. **Nonce-only at 0.95.** The order relative to `'strict-dynamic'` I will defend. The size of the gap is a guess (Section 6.1).
-6. **The 0.10 nonce credit on the host-list rows, which I left alone.** Under the tightening goal it is suspect for the same reason the `'self'` plus nonce row was: adding a nonce allows more, and the score goes up. I did not touch it because I wanted this revision to stay small, and I would like to hear the case for it before I delete it (Section 6.1).
+6. **The 0.10 nonce credit on the host-list rows, which I left alone.** Under the tightening goal it is suspect for the same reason the `'self'` plus nonce row was: adding a nonce allows more, and the score goes up. I did not touch it because I wanted this revision to stay small, and I would like to hear the case for it before I delete it (Section 6.1). Section 12 now makes the case for deleting it in 0.4.
 7. **A host list still scores below `'strict-dynamic'`.** A policy with a nonce, two vendor hosts and tight egress scores 6.4. Example A, which is the shape that let the Optimizely second stage load, scores 7.2. On that one incident the ranking is backwards, and I left it that way on purpose. Weichselbaum et al. is still the best evidence there is on host lists against XSS, XSS has not gone anywhere, and the only change I found that flips the ranking is the one I threw away above. The gap was 3.0 points under 0.2 and it is 0.8 now. If you think it should be zero, or negative, this is the item to open an issue on.
 
 ---
