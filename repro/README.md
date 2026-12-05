@@ -24,6 +24,8 @@ PYTHON=python3.12 ./run.sh webkit
 | S4 | `script-src 'nonce-N' 'strict-dynamic' 'self' H` (control: the recipe working) |
 | S5 | `script-src 'nonce-abc123' 'strict-dynamic' 'unsafe-inline' 'self' H` (a nonce that fails rule 8) |
 | S6 | `default-src 'strict-dynamic' 'self' H; img-src *` |
+| S7 | `script-src 'none'; script-src-attr 'strict-dynamic' 'unsafe-inline'` (where the engines differ) |
+| S8 | `script-src 'nonce-' 'strict-dynamic' 'unsafe-inline' http: https:` (an empty, malformed nonce) |
 | Y1 | `style-src 'self'` |
 | Y2 | `style-src 'self' 'nonce-N'` |
 | Y3 | `style-src 'nonce-N'` |
@@ -32,7 +34,7 @@ Script pages probe a same-origin file, a file from `H`, an inline script with no
 
 ## Results
 
-Chromium 158.0.8127.88 and WebKitGTK 2.52.6, December 2026. The two engines gave identical results. Firefox was not run (see `PROPOSAL.md`, Section 13, for the Gecko source).
+Chromium 158.0.8127.88 and WebKitGTK 2.52.6, December 2026. The two engines gave identical results on every case except S7, where WebKit runs the event handler: it does not recognise `'strict-dynamic'` in `script-src-attr`, so the `'unsafe-inline'` there stays live. Firefox was not run (see `PROPOSAL.md`, Section 13, for the Gecko source).
 
 ```
 S1  FETCH self, allowlisted-host        HIT self-ran, allowlisted-host-ran
@@ -41,6 +43,8 @@ S3  (nothing)
 S4  FETCH dynamic-unlisted              HIT inline-with-nonce, dynamic-unlisted-ran
 S5  FETCH dynamic-unlisted              HIT inline-with-nonce, dynamic-unlisted-ran
 S6  (nothing)
+S7  Chromium: (nothing)    WebKit: HIT event-handler
+S8  (nothing)
 Y1  FETCH self.css                      HIT self-applied
 Y2  FETCH self.css, nonced-unlisted-host.css
     HIT self-applied, nonced-unlisted-host-applied, inline-style-with-nonce

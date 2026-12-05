@@ -6,7 +6,7 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 engine=${1:?usage: run.sh chromium|webkit}
-cases="S1 S2 S3 S4 S5 S6 Y1 Y2 Y3"
+cases="S1 S2 S3 S4 S5 S6 S7 S8 Y1 Y2 Y3"
 log=$(mktemp)
 python3 server.py >>"$log" 2>&1 &
 server=$!

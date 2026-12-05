@@ -31,6 +31,8 @@ SCRIPT_CASES = {
     "S4": f"script-src 'nonce-{N}' 'strict-dynamic' 'self' {X}",
     "S5": f"script-src 'nonce-{W}' 'strict-dynamic' 'unsafe-inline' 'self' {X}",
     "S6": f"default-src 'strict-dynamic' 'self' {X}; img-src *",
+    "S7": "script-src 'none'; script-src-attr 'strict-dynamic' 'unsafe-inline'",
+    "S8": "script-src 'nonce-' 'strict-dynamic' 'unsafe-inline' http: https:",
 }
 STYLE_CASES = {
     "Y1": "style-src 'self'",
